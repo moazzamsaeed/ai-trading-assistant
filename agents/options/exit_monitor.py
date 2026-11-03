@@ -171,9 +171,13 @@ async def spot_near_any_open_condor(
     with factory() as session:
         trades = _open_iron_condor_trades(session)
         # read the legs inside the session; the rows detach afterwards
+        # Skip trades already legged out: the sweep returns assignment_closed_already
+        # for them, so escalating is pure churn (2026-10-30 #202 escalated every 15s
+        # from its 12:54 stop until the 16:03 settlement).
         legs = [
             (t.id, (t.extra or {}).get("short_put"), (t.extra or {}).get("short_call"))
             for t in trades
+            if not (t.extra or {}).get("assignment_legs_closed")
         ]
     if not legs:
         return None                      # nothing open: not even a quote needed
@@ -774,6 +778,12 @@ async def run_exit_monitor(
     return results
 
 
+class ExitQuoteFetchError(Exception):
+    """The per-trade option-chain fetch failed BEFORE any close was decided or sent
+    (e.g. a data.alpaca.markets ReadTimeout). Raised so the error handler can say
+    "check skipped, nothing sent" instead of the misleading "close failed"."""
+
+
 def _parse_broker_error(err: object) -> tuple[str | None, list[str], dict]:
     """Best-effort extraction of (code, related_order_ids, full_data) from an Alpaca APIError.
 
@@ -871,7 +881,27 @@ async def _handle_condor_exit_error(
 
     All three fall through to reconciler settlement, so realized P&L is unaffected;
     the goal here is accurate, low-noise reporting and cancelling only when it
-    actually unblocks a resubmit."""
+    actually unblocks a resubmit.
+
+    * **Quote fetch failed** (ExitQuoteFetchError): the chain read timed out before
+      any decision — no order exists. 2026-10-29 #201 posted "close failed" for a
+      data ReadTimeout on a healthy, inside condor. Say what actually happened."""
+    if isinstance(err, ExitQuoteFetchError):
+        log.warning(
+            "exit_monitor_quote_fetch_failed",
+            trade_id=trade.id, error=str(err),
+        )
+        return {
+            "trade_id": trade.id,
+            "status": "quote_fetch_failed",
+            "error_sig": f"{trade.id}:quote_fetch",
+            "error_text": (
+                f"ℹ️ Iron-condor #{trade.id} exit check skipped — option quotes didn't "
+                f"load (`{err}`). No close was attempted; position unchanged. Retrying "
+                "next sweep (stop/target can't act until quotes return)."
+            ),
+        }
+
     err_str = str(err)
     code, related, data = _parse_broker_error(err)
 
@@ -1023,11 +1053,14 @@ async def _process_one_condor_exit(
     if extra.get("assignment_legs_closed"):
         return {"trade_id": trade.id, "status": "assignment_closed_already"}
 
-    chain = await chain_fetcher(
-        "SPY", expiry=trade.opened_at.date()
-        if trade.opened_at is not None
-        else now.date(),
-    )
+    try:
+        chain = await chain_fetcher(
+            "SPY", expiry=trade.opened_at.date()
+            if trade.opened_at is not None
+            else now.date(),
+        )
+    except Exception as e:  # noqa: BLE001 — re-raised typed; nothing has been sent yet
+        raise ExitQuoteFetchError(f"{type(e).__name__}: {e}") from e
     exit_debit = _compute_exit_debit_per_contract(
         chain=chain,
         short_put_occ=legs[0],

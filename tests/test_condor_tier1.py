@@ -223,3 +223,23 @@ def test_tier1_skips_when_market_closed(monkeypatch):
     asyncio.run(sch._condor_tier1_job(
         signal_poster=noop, trade_poster=noop, clock_fetcher=closed))
     assert not probed
+
+
+def test_legged_out_trade_is_not_escalated(monkeypatch):
+    """A trade whose shorts were already bought back (assignment_legs_closed) stays
+    open until settlement, but the sweep ignores it — don't escalate or even quote
+    (2026-10-30 #202 escalated every 15s for 3h after its stop)."""
+    rows = [SimpleNamespace(id=1, extra={"short_put": SP, "short_call": SC,
+                                         "assignment_legs_closed": [{"occ": SP}]})]
+    monkeypatch.setattr(em, "_open_iron_condor_trades", lambda _s: rows)
+    called = []
+
+    async def fetcher(_sym):
+        called.append(1)
+        return SimpleNamespace(mid=Decimal("761.5"), bid=None, ask=None)
+
+    f, _ = _factory(rows)
+    out = asyncio.run(em.spot_near_any_open_condor(
+        stock_fetcher=fetcher, session_factory=f, band_pct=0.001))
+    assert out is None
+    assert not called

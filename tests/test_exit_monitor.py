@@ -758,6 +758,36 @@ async def test_force_close_auto_after_1545_et():
 # ----------------- error isolation / stuck-order handling -----------------
 
 
+async def test_quote_fetch_timeout_reports_check_skipped_not_close_failed(session_factory):
+    """A chain-fetch timeout happens before any close is decided — report it as a
+    skipped check (no order sent), not "close failed" (2026-10-29 #201 false alarm)."""
+    tid = _ic_trade(session_factory)
+
+    async def chain_fetcher(*_a, **_k):
+        raise TimeoutError("data.alpaca.markets read timed out")
+
+    async def submitter(**_k):
+        raise AssertionError("must not submit without quotes")
+
+    async def waiter(*_a, **_k):
+        return _fake_fill("1.00")
+
+    results = await run_exit_monitor(
+        session_factory=session_factory,
+        chain_fetcher=chain_fetcher,
+        submitter=submitter,
+        waiter=waiter,
+        force_close=False,
+    )
+    r = results[0]
+    assert r["status"] == "quote_fetch_failed"
+    assert r["error_sig"] == f"{tid}:quote_fetch"
+    assert "No close was attempted" in r["error_text"]
+    assert "close failed" not in r["error_text"]
+    with session_factory() as s:
+        assert s.get(Trade, tid).closed_at is None
+
+
 async def test_exit_monitor_isolates_one_trade_error(session_factory):
     """A broker exception on one trade must not abort the sweep — the second trade
     is still attempted and both surface as result dicts (run_exit_monitor never
