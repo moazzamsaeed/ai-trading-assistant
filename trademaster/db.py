@@ -163,9 +163,25 @@ def make_engine(url: str | None = None):
     return create_engine(url, connect_args=connect_args, future=True)
 
 
+_default_factories: dict[str, sessionmaker] = {}
+
+
 def make_session_factory(engine=None):
-    engine = engine or make_engine()
-    return sessionmaker(bind=engine, expire_on_commit=False)
+    """Session factory bound to `engine`, or to ONE shared engine per configured URL.
+
+    The default path used to build a new engine (and connection pool) per call; each
+    held its SQLite file handle until cyclic GC, and on 2026-10-30 the 15s exit
+    sweeps leaked ~100 handles toward the 1024-fd limit. An explicit `engine` (tests'
+    in-memory DBs) is still honoured as-is."""
+    if engine is not None:
+        return sessionmaker(bind=engine, expire_on_commit=False)
+    url = get_settings().database_url
+    factory = _default_factories.get(url)
+    if factory is None:
+        factory = _default_factories[url] = sessionmaker(
+            bind=make_engine(url), expire_on_commit=False
+        )
+    return factory
 
 
 def init_db(engine=None) -> None:

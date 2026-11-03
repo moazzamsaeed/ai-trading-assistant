@@ -312,10 +312,33 @@ def test_bounded_client_applies_default_timeout():
 
 
 def test_all_factories_are_bounded(monkeypatch):
-    monkeypatch.setattr(alpaca_client, "_bounded", lambda c: ("bounded", c))
+    def bounded(c):
+        c.bounded = True
+        return c
+
+    monkeypatch.setattr(alpaca_client, "_bounded", bounded)
     for cls in ("NewsClient", "TradingClient", "OptionHistoricalDataClient",
                 "StockHistoricalDataClient"):
-        monkeypatch.setattr(alpaca_client, cls, lambda **kw: object())
+        monkeypatch.setattr(alpaca_client, cls,
+                            lambda **kw: SimpleNamespace(_session=SimpleNamespace(headers={})))
     for factory in (alpaca_client._client, alpaca_client._trading_client,
                     alpaca_client._options_client, alpaca_client._stock_client):
-        assert factory()[0] == "bounded"
+        assert factory().bounded
+
+
+def test_clients_are_reused_per_thread(monkeypatch):
+    """One client (one requests.Session / socket pool) per thread, not per call —
+    per-call clients leaked a socket each until GC (EMFILE on 2026-10-30)."""
+    import threading
+
+    monkeypatch.setattr(alpaca_client, "_bounded", lambda c: c)
+    monkeypatch.setattr(alpaca_client, "StockHistoricalDataClient",
+                        lambda **kw: SimpleNamespace(_session=SimpleNamespace(headers={})))
+    a, b = alpaca_client._stock_client(), alpaca_client._stock_client()
+    assert a is b
+    # no keep-alive: a reused connection Alpaca had closed raised RemoteDisconnected
+    assert a._session.headers["Connection"] == "close"
+    other = []
+    t = threading.Thread(target=lambda: other.append(alpaca_client._stock_client()))
+    t.start(); t.join()
+    assert other[0] is not a

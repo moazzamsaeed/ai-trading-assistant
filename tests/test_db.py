@@ -173,3 +173,17 @@ def test_failed_breakouts_counts_only_immediate_reversal_losses(session_factory)
 def test_failed_breakouts_empty_when_none(session_factory):
     _closed_directional(session_factory, action="BUY_CALL", peak=40.0, pnl=200, seq=0)
     assert get_today_failed_breakouts(session_factory, peak_pct_max=10.0) == []
+
+
+def test_default_session_factory_is_shared(monkeypatch, tmp_path):
+    """The default factory reuses ONE engine per URL instead of a new pool (and
+    SQLite file handle) per call; an explicit engine is still honoured."""
+    from trademaster import db as dbmod
+
+    monkeypatch.setattr(dbmod, "_default_factories", {})
+    monkeypatch.setattr(dbmod, "get_settings",
+                        lambda: type("S", (), {"database_url": f"sqlite:///{tmp_path}/x.db"})())
+    f1, f2 = make_session_factory(), make_session_factory()
+    assert f1 is f2
+    eng = make_engine("sqlite:///:memory:")
+    assert make_session_factory(eng).kw["bind"] is eng

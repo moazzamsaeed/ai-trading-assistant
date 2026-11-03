@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import re
+import threading
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -79,22 +80,52 @@ def _bounded(client):
     return client
 
 
+_thread_clients = threading.local()
+
+
+def _cached(cls, **kwargs):
+    """One bounded client per (class, credentials) per thread.
+
+    Each alpaca-py client owns a requests.Session with its own connection pool, and
+    building a fresh one per call left a socket open per call until Python's cyclic
+    GC got round to it. On 2026-10-30 the 15s tier-1 poll escalated a full exit sweep
+    every 15s for 3h and the daemon hit EMFILE (1024 fds) — clock, quote and sweep
+    calls all failed. Per-thread because a requests.Session is not thread-safe and
+    the sync SDK runs on the (bounded) asyncio.to_thread pool."""
+    cache = getattr(_thread_clients, "clients", None)
+    if cache is None:
+        cache = _thread_clients.clients = {}
+    key = (cls, tuple(sorted(kwargs.items())))
+    client = cache.get(key)
+    if client is None:
+        client = cache[key] = _bounded(cls(**kwargs))
+        # No keep-alive. A reused pooled connection that Alpaca has already closed
+        # fails the next request with RemoteDisconnected (17 on 2026-11-02, the first
+        # day on cached clients; 0 before). requests won't retry it, and retrying is
+        # unsafe for order POSTs anyway. A fresh connection per request avoids it and
+        # still closes the socket at once, so no fd builds up.
+        client._session.headers["Connection"] = "close"
+    return client
+
+
 def _client() -> NewsClient:
     settings = get_settings()
-    return _bounded(NewsClient(
+    return _cached(
+        NewsClient,
         api_key=settings.alpaca_api_key.get_secret_value(),
         secret_key=settings.alpaca_api_secret.get_secret_value(),
-    ))
+    )
 
 
 def _trading_client() -> TradingClient:
     """Trading client. Uses `paper=True` when TRADING_MODE=paper."""
     settings = get_settings()
-    return _bounded(TradingClient(
+    return _cached(
+        TradingClient,
         api_key=settings.alpaca_api_key.get_secret_value(),
         secret_key=settings.alpaca_api_secret.get_secret_value(),
         paper=settings.trading_mode == "paper",
-    ))
+    )
 
 
 @dataclass(frozen=True)
@@ -396,10 +427,11 @@ def parse_occ_symbol(occ: str) -> tuple[str, date, str, Decimal]:
 
 def _options_client() -> OptionHistoricalDataClient:
     settings = get_settings()
-    return _bounded(OptionHistoricalDataClient(
+    return _cached(
+        OptionHistoricalDataClient,
         api_key=settings.alpaca_api_key.get_secret_value(),
         secret_key=settings.alpaca_api_secret.get_secret_value(),
-    ))
+    )
 
 
 def _options_feed() -> OptionsFeed:
@@ -532,10 +564,11 @@ class StockQuote:
 
 def _stock_client() -> StockHistoricalDataClient:
     settings = get_settings()
-    return _bounded(StockHistoricalDataClient(
+    return _cached(
+        StockHistoricalDataClient,
         api_key=settings.alpaca_api_key.get_secret_value(),
         secret_key=settings.alpaca_api_secret.get_secret_value(),
-    ))
+    )
 
 
 async def get_latest_stock_quote(symbol: str) -> StockQuote:
