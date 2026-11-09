@@ -70,9 +70,14 @@ def _occ_strike(occ: str | None) -> float | None:
 
 
 async def _spot() -> float | None:
-    """Last 1-min close (more reliable than the latest free quote, which can go stale)."""
+    """Last 1-min close (more reliable than the latest free quote, which can go stale).
+
+    get_recent_bars anchors its request at 09:30, and Alpaca applies `limit` from
+    that start — so limit=3 returned the 09:30-09:32 bars, not the latest (2026-11-09
+    alerted "SPY 742.30" at 15:47 with SPY at ~753). Ask for a full session of
+    1-min bars so the last one is the current minute."""
     try:
-        bars = await ac.get_recent_bars("SPY", timeframe_minutes=1, limit=3)
+        bars = await ac.get_recent_bars("SPY", timeframe_minutes=1, limit=400)
         return float(bars[-1].close) if bars else None
     except Exception:  # noqa: BLE001
         return None
@@ -104,6 +109,16 @@ async def close_mode() -> str | None:
 
     where = f"SPY {spot:.2f} vs shorts {sp:.0f}P/{sc:.0f}C"
     decision = _smart_close_decision(tid)
+    # The profit-target / assignment leg-out buys back only the short(s) near the
+    # money (single-leg) and records them in extra.assignment_legs_closed — the
+    # journal check above only knows the full 4-leg close. If every short that is
+    # near the money now was already bought back, there's nothing left to assign.
+    near_shorts = ([e.get("short_put")] if spot <= sp * (1 + NEAR_PCT) else []) + (
+        [e.get("short_call")] if spot >= sc * (1 - NEAR_PCT) else [])
+    bought_back = {leg.get("occ") for leg in e.get("assignment_legs_closed") or []
+                   if leg.get("status") == "filled"}
+    if set(near_shorts) <= bought_back:
+        decision = "closed"
 
     if decision == "closed":
         return (f"📌✅ PIN RISK today — condor #{tid}: {where}. Smart close CAUGHT it "
