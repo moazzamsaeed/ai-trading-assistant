@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, time
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 
 import pytest
@@ -1118,3 +1118,33 @@ async def test_daily_loss_cap_force_closes_marketably(session_factory, monkeypat
     )
     assert results[0]["reason"] == "daily_loss_cap"
     assert captured["limit_debit_per_contract"] == Decimal("500.00")  # marketable
+
+
+async def test_stop_debounce_restarts_after_the_debit_recovers(session_factory, monkeypatch):
+    """#208 (2026-11-16): SPY touched the short, recovered (debit back under the
+    trigger), then re-breached 70 min later — and the stop fired at once on the
+    first touch's clock (held_seconds=4185). A recovery must restart the 180s."""
+    s = em.get_settings()
+    monkeypatch.setattr(s, "condor_distance_aware_stop", True)
+    monkeypatch.setattr(s, "condor_stop_persist_seconds", 180)
+    trade_id = _ic_trade(session_factory)
+    t0 = datetime(2026, 11, 16, 18, 35, tzinfo=UTC)
+
+    async def submitter(**_):
+        raise AssertionError("must NOT close: the re-breach has not held 180s")
+
+    async def sweep(debit, spot, sec):
+        async def chain_fetcher(*_a, **_k):
+            return _chain_at_debit(Decimal(debit))
+        return (await run_exit_monitor(
+            session_factory=session_factory, chain_fetcher=chain_fetcher,
+            submitter=submitter, waiter=submitter, stock_fetcher=_stock_fetcher(spot),
+            force_close=False, now=t0 + timedelta(seconds=sec),
+        ))[0]
+
+    assert (await sweep("2.60", "505", 0))["status"] == "stop_suppressed_inside"   # timer starts
+    assert (await sweep("1.00", "500", 60))["status"] == "hold"                     # recovered
+    with session_factory() as sess:
+        assert "stop_armed_since" not in (sess.get(Trade, trade_id).extra or {})
+    # re-breach 240s after the first touch: the old clock would say 240 >= 180 → fire
+    assert (await sweep("2.60", "505", 240))["status"] == "stop_suppressed_inside"

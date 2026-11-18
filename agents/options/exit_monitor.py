@@ -1127,6 +1127,12 @@ async def _process_one_condor_exit(
             profit_target_debit=pt_debit,
         )
     if not should_exit:
+        # The de-bounce must restart when the stop condition lapses, and a debit back
+        # under the trigger IS a lapse. _stop_persist_ok's reset only ran on the
+        # stop-loss branch below, so a recovery that dropped the debit under the
+        # trigger never cleared stop_armed_since: a later re-breach fired at once
+        # on the first touch's clock (#208, 2026-11-16: held_seconds=4185).
+        _stop_persist_ok(trade, now, False, factory)
         return {
             "trade_id": trade.id,
             "status": "hold",
