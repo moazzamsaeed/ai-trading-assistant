@@ -81,13 +81,13 @@ def hhmm(ts: datetime) -> str:
 
 # ----------------------------------------------------------------- data
 
-def load_spy():
+def load_spy(start: date = START):
     """IEX 15-min RTH closes keyed by day/'HH:MM' (bar START label) + daily bars."""
     cl = ac._stock_client()
     end = datetime.now(timezone.utc) - timedelta(minutes=20)
     intr = cl.get_stock_bars(StockBarsRequest(
         symbol_or_symbols="SPY", timeframe=TimeFrame(15, TimeFrameUnit.Minute),
-        start=datetime(START.year, START.month, START.day, tzinfo=timezone.utc),
+        start=datetime(start.year, start.month, start.day, tzinfo=timezone.utc),
         end=end, feed=DataFeed.IEX)).data.get("SPY", [])
     path = defaultdict(dict)
     for b in intr:
@@ -96,7 +96,7 @@ def load_spy():
             path[b.timestamp.astimezone(ET).date()][t] = float(b.close)
     daily = cl.get_stock_bars(StockBarsRequest(
         symbol_or_symbols="SPY", timeframe=TimeFrame(1, TimeFrameUnit.Day),
-        start=datetime(START.year - 1, 9, 1, tzinfo=timezone.utc), end=end,
+        start=datetime(start.year - 1, 9, 1, tzinfo=timezone.utc), end=end,
         feed=DataFeed.IEX)).data.get("SPY", [])
     daily = sorted((ac._to_bar(b) for b in daily), key=lambda b: b.timestamp)
     return path, daily
