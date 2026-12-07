@@ -19,6 +19,8 @@ def _settings(**over):
         account_type="cash",
         trading_capital_usd=25000,
         condor_contracts=28,
+        condor_parallel_capital_usd=0,
+        condor_parallel_contracts=11,
         condor_distance_aware_stop=True,
         condor_assignment_close=True,
         condor_stop_single_leg=True,
@@ -52,6 +54,12 @@ def test_heartbeat_reports_the_deployed_config():
     assert "signals-only" in msg
     # every condor flag on -> no failure marks anywhere
     assert "❌" not in msg
+
+
+def test_heartbeat_shows_the_parallel_book_only_when_on():
+    assert "parallel book" not in build_startup_heartbeat(_settings(), now=NOW)
+    msg = build_startup_heartbeat(_settings(condor_parallel_capital_usd=10000), now=NOW)
+    assert "parallel book $10,000 / 11ct (virtual)" in msg
 
 
 def test_heartbeat_marks_flags_that_are_off():

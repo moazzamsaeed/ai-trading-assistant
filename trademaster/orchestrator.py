@@ -75,7 +75,10 @@ def build_startup_heartbeat(settings, scheduler=None, now=None) -> str:
         f"{icon} **TradeMaster started** — `{mode}` · {stamp:%Y-%m-%d %H:%M ET}"
         f" · commit `{_git_revision()}`",
         f"**Account** {settings.account_type} · capital "
-        f"${settings.trading_capital_usd:,.0f} · condor {settings.condor_contracts}ct",
+        f"${settings.trading_capital_usd:,.0f} · condor {settings.condor_contracts}ct"
+        + (f" · parallel book ${settings.condor_parallel_capital_usd:,.0f} / "
+           f"{settings.condor_parallel_contracts}ct (virtual)"
+           if settings.condor_parallel_capital_usd > 0 else ""),
         f"**Condor** dist-aware stop {_flag(settings.condor_distance_aware_stop)}"
         f" · assignment close {_flag(settings.condor_assignment_close)}"
         f" · single-leg stop {_flag(settings.condor_stop_single_leg)}"

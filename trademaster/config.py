@@ -6,7 +6,7 @@ to `"cash"` (D-001) — TradeMaster will refuse to start if anything else is set
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from functools import lru_cache
 from typing import Literal
@@ -232,6 +232,21 @@ class Settings(BaseSettings):
     # first at a smaller loss); this is the backstop for a fast gap that jumps past
     # the stop between sweeps. Set 0.15 (= $3,750 on $25k) 2026-07-31.
     condor_daily_loss_limit_pct: Decimal = Field(default=Decimal("0"), ge=0)
+
+    # PARALLEL BOOK (virtual, 2026-12-07). A second, smaller condor book run beside
+    # the main one to see what a different capital level would have made — same
+    # entries, same exits, same account. It places NO orders: two condors on the
+    # same strikes in one Alpaca account merge into a single position, and parts of
+    # the exit path close a whole broker position at once. Instead every condor the
+    # engine trades (forced ones included) is re-booked at condor_parallel_contracts
+    # from its REAL fills: P&L × parallel_ct / trade qty. Keep contracts ≈
+    # condor_contracts × parallel_capital / trading_capital (28 × 10k/25k ≈ 11) and
+    # the daily cap / weekly halt trip at the same per-contract loss in both books.
+    # Reported in the daily/weekly #trades summaries. 0 capital = off.
+    condor_parallel_capital_usd: Decimal = Field(default=Decimal("0"), ge=0)
+    condor_parallel_contracts: int = Field(default=11, ge=1, le=60)
+    # First session the parallel book counts (ET date). None = every condor on file.
+    condor_parallel_start: date | None = None
 
     # DISTANCE-AWARE STOP (opt-in, default OFF). The 1.5× intraday stop triggers on
     # the mark-to-market loss alone. On thin-credit days 1.5× of a small credit is a

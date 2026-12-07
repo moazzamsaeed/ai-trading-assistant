@@ -118,6 +118,48 @@ def format_condor_summary(outcomes: list[dict], *, period: str) -> str:
     return f"🦅 **Iron Condor — {period}**\n{table}\n{sign} **net ${net:+,.0f}**{note}"
 
 
+def scale_condor_outcome(o: dict, contracts: int) -> dict:
+    """A condor outcome re-booked at `contracts` — the parallel book's view of it.
+
+    Defined-risk P&L is linear in contracts, so the real fills scale exactly; a
+    smaller order would usually fill as well or better, so this is if anything
+    conservative. An unpriced outcome (realized None) stays unpriced.
+    """
+    qty = int(o.get("qty") or 0)
+    r = o.get("realized")
+    scaled = None if r is None or qty <= 0 else float(r) * contracts / qty
+    return {**o, "qty": contracts, "realized": scaled}
+
+
+def format_parallel_book(period_outcomes: list[dict], since_outcomes: list[dict], *,
+                         period: str, capital: float, contracts: int, since: str) -> str:
+    """Parallel-book block for the #trades summaries (empty string if no trades).
+
+    `period_outcomes` are this report's condors, `since_outcomes` every condor since
+    the book started (both UNSCALED — scaled here), so the block shows the period
+    net plus the book's running capital.
+    """
+    if not period_outcomes:
+        return ""
+    rows = [f"{'#':>3} {'QTY':>3} {'P&L':>8}"]
+    net = 0.0
+    for o in (scale_condor_outcome(x, contracts) for x in period_outcomes):
+        r = o["realized"]
+        if r is not None:
+            net += r
+        rows.append(f"{(o.get('id') or 0):>3} {contracts:>3} "
+                    + (f"{r:>+8.0f}" if r is not None else f"{'?':>8}"))
+    total = sum(o["realized"] for o in (scale_condor_outcome(x, contracts)
+                                        for x in since_outcomes)
+                if o["realized"] is not None)
+    sign = "🟢" if net >= 0 else "🔴"
+    return (f"💼 **Parallel ${capital:,.0f} book — {period}** "
+            f"(virtual · {contracts}ct mirror of every condor above)\n"
+            "```\n" + "\n".join(rows) + "\n```\n"
+            f"{sign} **net ${net:+,.0f}** · since {since}: ${total:+,.0f} → capital "
+            f"${capital + total:,.0f} ({total / capital:+.1%})")
+
+
 def format_trades_summary(trades: list[dict], *, title: str, period: str) -> str:
     """Tabular daily/weekly summary for #trades. P&L includes scale-out partials."""
     if not trades:

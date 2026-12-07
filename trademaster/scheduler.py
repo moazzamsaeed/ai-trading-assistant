@@ -845,6 +845,36 @@ async def _condor_outcomes(sf, *, start, end) -> list[dict]:
     return outcomes
 
 
+async def _parallel_book_block(sf, *, start, end, period: str) -> str:
+    """The virtual parallel condor book's block for a summary window ("" when off).
+
+    See Settings.condor_parallel_capital_usd: no orders, every real condor re-booked
+    at condor_parallel_contracts. Only condors on/after condor_parallel_start count.
+    """
+    from datetime import UTC, datetime
+
+    from trademaster.db import day_bounds_utc
+    from trademaster.reporting import format_parallel_book
+
+    settings = get_settings()
+    if settings.condor_parallel_capital_usd <= 0:
+        return ""
+    book_start = settings.condor_parallel_start
+    book_start_utc = (day_bounds_utc(book_start)[0] if book_start
+                      else datetime(2000, 1, 1, tzinfo=UTC))
+    if book_start_utc >= end:
+        return ""
+    period_outcomes = await _condor_outcomes(sf, start=max(start, book_start_utc), end=end)
+    if not period_outcomes:
+        return ""
+    since_outcomes = await _condor_outcomes(sf, start=book_start_utc, end=end)
+    return format_parallel_book(
+        period_outcomes, since_outcomes, period=period,
+        capital=float(settings.condor_parallel_capital_usd),
+        contracts=settings.condor_parallel_contracts,
+        since=book_start.isoformat() if book_start else "start")
+
+
 async def _daily_summary_job(*, trade_poster: Poster, log_poster: Poster = _noop_poster) -> None:
     """End-of-day breakdown → #trades: the day's closed directional trades PLUS any
     0DTE iron condor traded today. A condor held to expiry isn't booked until the
@@ -864,6 +894,10 @@ async def _daily_summary_job(*, trade_poster: Poster, log_poster: Poster = _noop
                 trades, title="Daily Trade Summary", period=today_et().isoformat()))
         if outcomes:
             parts.append(format_condor_summary(outcomes, period=today_et().isoformat()))
+            book = await _parallel_book_block(
+                sf, start=start, end=end, period=today_et().isoformat())
+            if book:
+                parts.append(book)
         if not parts:
             return  # silent on no-trade days
         await trade_poster("\n\n".join(parts))
@@ -895,6 +929,9 @@ async def _weekly_summary_job(*, trade_poster: Poster, log_poster: Poster = _noo
                 trades, title="Weekly Trade Summary", period=period))
         if outcomes:
             parts.append(format_condor_summary(outcomes, period=period))
+            book = await _parallel_book_block(sf, start=start, end=end, period=period)
+            if book:
+                parts.append(book)
         if not parts:
             # Unlike the daily job we do NOT go silent: a week with nothing at all
             # means the daemon or the strategy was down, which is worth saying.
