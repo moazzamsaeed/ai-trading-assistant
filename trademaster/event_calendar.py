@@ -9,7 +9,7 @@ options positions are exceptionally dangerous:
 The blackout blocks new ENTRIES only — open positions are still monitored
 and exited normally by the exit monitor.
 
-Dates are hardcoded for 2026 and updated annually. Times are ET.
+Dates are hardcoded through 2027 and updated annually. Times are ET.
 `is_blackout_day()` returns the event name if today is blacked out, else None.
 """
 
@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 
-# 2026 economic event blackout dates (ET calendar day).
+# 2026-2027 economic event blackout dates (ET calendar day).
 # Sources: Fed calendar, BLS release schedule, CME FedWatch.
 _BLACKOUT_DATES: dict[date, str] = {
     # FOMC meeting days (decision day — most volatile)
@@ -70,12 +70,39 @@ _BLACKOUT_DATES: dict[date, str] = {
     date(2027, 9, 15): "FOMC Decision",
     date(2027, 10, 27): "FOMC Decision",
     date(2027, 12, 8): "FOMC Decision",
-    # ⚠️ 2027 CPI and NFP dates are deliberately NOT here: as of 2026-09-29 the
-    # BLS has only published through Dec 2026. They are NOT derivable — the
-    # "first Friday" rule fails for NFP in practice (2026 has Jan 9 and Jul 10,
-    # both SECOND Fridays). Fill them from bls.gov/schedule/news_release once
-    # BLS publishes 2027. coverage_gaps() flags CPI/NFP as lapsed after
-    # 2026-12-10 / 2026-12-04 so this cannot go unnoticed.
+
+    # CPI and NFP release days. Source: BLS release schedules
+    # bls.gov/schedule/news_release/cpi.htm and .../empSit.htm, read 2026-12-07.
+    # NOT derivable — the "first Friday" rule fails for NFP in practice (2027 has
+    # Jan 8, the SECOND Friday). BLS revises these "as needed", usually about a
+    # week ahead, so re-check before each release.
+    date(2027, 1, 13): "CPI Release",
+    date(2027, 2, 11): "CPI Release",
+    date(2027, 3, 10): "CPI Release",
+    date(2027, 4, 13): "CPI Release",
+    date(2027, 5, 12): "CPI Release",
+    date(2027, 6, 10): "CPI Release",
+    date(2027, 7, 14): "CPI Release",
+    date(2027, 8, 11): "CPI Release",
+    date(2027, 9, 14): "CPI Release",
+    date(2027, 10, 14): "CPI Release",
+    date(2027, 11, 10): "CPI Release",
+    date(2027, 12, 10): "CPI Release",
+
+    date(2027, 1, 8):  "NFP Release",
+    date(2027, 2, 5):  "NFP Release",
+    date(2027, 3, 5):  "NFP Release",
+    date(2027, 4, 2):  "NFP Release",
+    date(2027, 5, 7):  "NFP Release",
+    date(2027, 6, 4):  "NFP Release",
+    date(2027, 7, 2):  "NFP Release",
+    date(2027, 8, 6):  "NFP Release",
+    date(2027, 9, 3):  "NFP Release",
+    date(2027, 10, 8): "NFP Release",
+    date(2027, 11, 5): "NFP Release",
+    date(2027, 12, 3): "NFP Release",
+    # ⚠️ 2028 CPI/NFP not yet published by BLS. coverage_gaps() flags them as
+    # lapsed after 2027-12-10 / 2027-12-03 so this cannot go unnoticed.
 }
 
 

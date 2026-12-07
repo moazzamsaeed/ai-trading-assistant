@@ -78,6 +78,19 @@ def test_2027_fomc_is_covered():
     assert is_blackout_day(date(2027, 12, 8)) == "FOMC Decision"
 
 
+def test_2027_bls_releases_are_covered():
+    """BLS 2027 schedule (read 2026-12-07): every month has a CPI and an NFP day,
+    and both run through December so the 2026-12 'calendar expired' alert clears."""
+    dates = all_blackout_dates()
+    for name in ("CPI Release", "NFP Release"):
+        months = {d.month for d, n in dates.items() if n == name and d.year == 2027}
+        missing = set(range(1, 13)) - months
+        assert not missing, f"{name} 2027 missing months {missing}"
+    assert is_blackout_day(date(2027, 1, 8)) == "NFP Release"    # second Friday
+    assert is_blackout_day(date(2027, 1, 13)) == "CPI Release"
+    assert coverage_gaps(date(2026, 12, 7)) == []
+
+
 # --- Election Day (added 2026-10-04) ---------------------------------------
 # Election Day 2024-11-05 was the worst single day in the 3.5-year backtest
 # (-$29,095 on 28ct, a tail day) and was not an event type at all.
