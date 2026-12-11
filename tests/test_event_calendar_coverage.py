@@ -68,14 +68,15 @@ def test_far_future_reports_every_type_as_lapsed():
 def test_known_2026_blackouts_resolve():
     assert is_blackout_day(date(2026, 10, 2)) == "NFP Release"
     assert is_blackout_day(date(2026, 10, 14)) == "CPI Release"
-    assert is_blackout_day(date(2026, 12, 16)) == "FOMC Decision"
+    assert is_blackout_day(date(2026, 12, 9)) == "FOMC Decision"
+    assert is_blackout_day(date(2026, 12, 16)) is None
     assert is_blackout_day(date(2026, 10, 1)) is None
 
 
 def test_2027_fomc_is_covered():
     """Go-live is January 2027 — the FOMC days that month must be known."""
     assert is_blackout_day(date(2027, 1, 27)) == "FOMC Decision"
-    assert is_blackout_day(date(2027, 12, 8)) == "FOMC Decision"
+    assert is_blackout_day(date(2027, 11, 17)) == "FOMC Decision"
 
 
 def test_2027_bls_releases_are_covered():
@@ -131,6 +132,14 @@ def test_election_coverage_never_expires():
 
 def test_election_does_not_collide_with_another_event():
     """A 2026-11-03 entry must not have overwritten a real FOMC/CPI/NFP date."""
-    assert is_blackout_day(date(2026, 11, 4)) == "FOMC Decision"
+    assert is_blackout_day(date(2026, 10, 28)) == "FOMC Decision"
     assert is_blackout_day(date(2026, 11, 6)) == "NFP Release"
     assert is_blackout_day(date(2026, 11, 12)) == "CPI Release"
+
+
+def test_2026_fomc_matches_the_fed_calendar():
+    """Apr/Oct/Dec 2026 were a week late, so 12-09's 2 PM decision went unblocked."""
+    fomc = {d for d in all_blackout_dates()
+            if d.year == 2026 and is_blackout_day(d) == "FOMC Decision"}
+    assert fomc == {date(2026, 1, 28), date(2026, 3, 18), date(2026, 4, 29), date(2026, 6, 17),
+                    date(2026, 7, 29), date(2026, 9, 16), date(2026, 10, 28), date(2026, 12, 9)}

@@ -20,15 +20,18 @@ from datetime import date, timedelta
 # 2026-2027 economic event blackout dates (ET calendar day).
 # Sources: Fed calendar, BLS release schedule, CME FedWatch.
 _BLACKOUT_DATES: dict[date, str] = {
-    # FOMC meeting days (decision day — most volatile)
+    # FOMC decision days (second day of each meeting, 2 PM ET statement).
+    # Source: federalreserve.gov/monetarypolicy/fomccalendars.htm, read
+    # 2026-12-11. Apr/Oct/Dec were previously a week late (5/6, 11/4, 12/16),
+    # so the condor traded the real 12-09 decision as a normal day.
     date(2026, 1, 28): "FOMC Decision",
     date(2026, 3, 18): "FOMC Decision",
-    date(2026, 5, 6):  "FOMC Decision",
+    date(2026, 4, 29): "FOMC Decision",
     date(2026, 6, 17): "FOMC Decision",
     date(2026, 7, 29): "FOMC Decision",
     date(2026, 9, 16): "FOMC Decision",
-    date(2026, 11, 4): "FOMC Decision",
-    date(2026, 12, 16): "FOMC Decision",
+    date(2026, 10, 28): "FOMC Decision",
+    date(2026, 12, 9): "FOMC Decision",
 
     # CPI release days (BLS, usually 8:30 AM ET — market opens with massive gap)
     date(2026, 1, 14): "CPI Release",
@@ -60,8 +63,8 @@ _BLACKOUT_DATES: dict[date, str] = {
 
     # --- 2027 ---
     # FOMC decision days (the SECOND day of each two-day meeting, 2 PM ET
-    # statement). Source: Fed press release 2025-09-05, "FOMC announces its
-    # tentative meeting schedule for 2027". Tentative — re-verify during 2027.
+    # statement). Source: federalreserve.gov/monetarypolicy/fomccalendars.htm,
+    # read 2026-12-11. Tentative until confirmed at the prior meeting.
     date(2027, 1, 27): "FOMC Decision",
     date(2027, 3, 17): "FOMC Decision",
     date(2027, 4, 28): "FOMC Decision",
@@ -69,7 +72,7 @@ _BLACKOUT_DATES: dict[date, str] = {
     date(2027, 7, 28): "FOMC Decision",
     date(2027, 9, 15): "FOMC Decision",
     date(2027, 10, 27): "FOMC Decision",
-    date(2027, 12, 8): "FOMC Decision",
+    date(2027, 11, 17): "FOMC Decision",
 
     # CPI and NFP release days. Source: BLS release schedules
     # bls.gov/schedule/news_release/cpi.htm and .../empSit.htm, read 2026-12-07.
