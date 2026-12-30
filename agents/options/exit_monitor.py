@@ -38,6 +38,7 @@ from integrations.alpaca_client import OptionQuote, OrderResult
 from trademaster.config import get_settings
 from trademaster.db import Trade, make_session_factory
 from trademaster.logging import get_logger
+from trademaster.market_hours import force_close_after
 from trademaster.timeutils import to_et
 
 log = get_logger(__name__)
@@ -47,6 +48,8 @@ STRATEGY_NAME = "spy_0dte_ic"
 # via the clock check below, while the full position is still held and quotes are
 # live — before the broker starts pre-processing 0DTE expiry (which desynced #150's
 # close). The explicit 15:50 scheduler job remains as a safety-net retry.
+# Normal-day value. The live deadline is market_hours.force_close_after(day) — the
+# session close − 15m — so a 13:00 half day force-closes at 12:45, not after the bell.
 FORCE_CLOSE_AFTER = time(15, 45)
 # Smart force-close band: at the deadline, only close when SPY is within this
 # fraction of a short strike (or already breached) — otherwise let the condor
@@ -116,8 +119,8 @@ def _stop_arm_depth(now: datetime) -> float:
     if hi <= 0 and lo <= 0:
         return 0.0
     et = to_et(now)
-    deadline = et.replace(hour=FORCE_CLOSE_AFTER.hour, minute=FORCE_CLOSE_AFTER.minute,
-                          second=0, microsecond=0)
+    fca = force_close_after(et.date())  # close − 15m (12:45 on a half day)
+    deadline = et.replace(hour=fca.hour, minute=fca.minute, second=0, microsecond=0)
     mtc = max((deadline - et).total_seconds() / 60.0, 0.0)
     frac = min(mtc / SESSION_MINUTES, 1.0)
     return lo + (hi - lo) * frac
@@ -734,14 +737,16 @@ async def run_exit_monitor(
 ) -> list[dict]:
     """Sweep every open iron-condor trade. Returns one dict per trade processed.
 
-    `force_close` defaults to True if ET clock-time is ≥ FORCE_CLOSE_AFTER,
-    overriding PT/stop logic so we never hold past 15:50 ET.
+    `force_close` defaults to True once ET clock-time reaches the day's
+    force_close_after() (15:45, or 12:45 on a 13:00 half day), overriding PT/stop
+    logic so we never hold into the close.
     """
     now = now or datetime.now(UTC)
     factory = session_factory or make_session_factory()
 
     if force_close is None:
-        force_close = to_et(now).time() >= FORCE_CLOSE_AFTER
+        et = to_et(now)
+        force_close = et.time() >= force_close_after(et.date())
 
     results: list[dict] = []
 

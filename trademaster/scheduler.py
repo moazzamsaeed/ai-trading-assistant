@@ -61,6 +61,7 @@ from trademaster.config import get_settings
 from trademaster.db import get_today_realized_pnl, get_this_week_realized_pnl, get_today_trade_count, get_today_trade_count_by_conviction, get_today_directional_streak, get_today_failed_breakouts, make_session_factory
 from trademaster.event_calendar import coverage_end, coverage_gaps, is_blackout_day
 from trademaster.logging import get_logger
+from trademaster import market_hours
 from trademaster.state import get_state
 from trademaster.timeutils import today_et, to_et
 from trademaster.watchlist import load_tickers
@@ -1026,6 +1027,7 @@ async def _iron_condor_entry_job(
     if not clock.is_open:
         log.info("iron_condor_skipped_closed", next_open=str(clock.next_open))
         return
+    market_hours.note_clock(clock)  # half days: today's real close
 
     # Deterministic VRP condor (LLM-free) is the default brain, matching the
     # directional side's deterministic_engine flag. Flip the flag to fall back
@@ -1076,6 +1078,7 @@ async def _condor_tier1_job(
         clock = await clock_fetcher()
         if not clock.is_open:
             return
+        market_hours.note_clock(clock)
     except Exception as e:  # noqa: BLE001 — tier-1 is best-effort
         log.warning("condor_tier1_clock_failed", error=str(e))
         return
@@ -1104,11 +1107,20 @@ async def _iron_condor_exit_job(
     log_poster: Poster = _noop_poster,
     clock_fetcher: ClockFetcher = alpaca_client.get_market_clock,
     force: bool = False,
+    now: datetime | None = None,
 ) -> None:
     """Sweep open IC positions; post exit instructions + trade telemetry."""
     if get_state().is_paused():
         log.info("exit_monitor_skipped_paused")
         return
+    # `force` skips the clock call, but on a 13:00 half day the 15:50 safety net
+    # lands hours after the bell — the 0DTE legs have expired; nothing to close.
+    if force:
+        et = to_et(now or datetime.now(UTC))
+        close = market_hours.session_close(et.date())
+        if et.time() >= close:
+            log.info("exit_monitor_skipped_after_close", close=close.isoformat())
+            return
 
     if not force:
         try:
@@ -1119,6 +1131,7 @@ async def _iron_condor_exit_job(
         if not clock.is_open:
             log.info("exit_monitor_skipped_closed", next_open=str(clock.next_open))
             return
+        market_hours.note_clock(clock)  # half days: force-close at close − 15m
 
     try:
         results = await run_exit_monitor(force_close=force or None)

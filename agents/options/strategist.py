@@ -41,6 +41,7 @@ from trademaster.models import Signal, SignalAction
 from trademaster.options_math import delta_from_market_mid
 from trademaster.risk_manager import RiskRejectionError
 from trademaster.router import TaskType, route_to_model
+from trademaster.market_hours import session_close_dt
 from trademaster.timeutils import to_et
 
 log = get_logger(__name__)
@@ -499,7 +500,7 @@ async def run_deterministic_condor(
     chain = _enrich_chain_with_bs_greeks(chain, spot=spy_mid, now=now)
 
     now_et = to_et(now)
-    close_et = now_et.replace(hour=16, minute=0, second=0, microsecond=0)
+    close_et = session_close_dt(now)  # 13:00 on half days, else 16:00
     mtc = max((close_et - now_et).total_seconds() / 60.0, 1.0)
     vix1d = vix1d_from_chain(chain, spot, mtc)
 

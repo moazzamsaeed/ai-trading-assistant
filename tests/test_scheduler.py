@@ -922,16 +922,39 @@ async def test_force_close_skips_clock_check(monkeypatch):
     async def clock_closed() -> MarketClock:
         return _clock(False)
 
+    called = []
+
     async def fake_monitor(**kwargs):
         assert kwargs.get("force_close") is True
+        called.append(True)
         return []
 
     monkeypatch.setattr(sch, "run_exit_monitor", fake_monitor)
+    from trademaster.timeutils import ET
     await sch._iron_condor_exit_job(
         signal_poster=signals, trade_poster=trades,
         clock_fetcher=clock_closed, force=True,
+        now=datetime(2026, 12, 23, 15, 50, tzinfo=ET),  # normal day, before 16:00
     )
+    assert called == [True]
     assert sig == [] and trd == []
+
+
+async def test_force_close_skipped_after_half_day_close(monkeypatch):
+    """The 15:50 safety net on a 13:00 half day lands after the bell: the 0DTE legs
+    have expired, so it must not send close orders (2026-12-30 half-day fix)."""
+    async def fake_monitor(**kwargs):
+        raise AssertionError("must not sweep after the session close")
+
+    async def noop(_t):
+        pass
+
+    monkeypatch.setattr(sch, "run_exit_monitor", fake_monitor)
+    from trademaster.timeutils import ET
+    await sch._iron_condor_exit_job(
+        signal_poster=noop, trade_poster=noop, force=True,
+        now=datetime(2026, 12, 24, 15, 50, tzinfo=ET),
+    )
 
 
 async def test_exit_job_failure_routes_to_logs(monkeypatch):
