@@ -338,3 +338,17 @@ def test_bars_use_full_volume_feed():
     d = eng.Deps()
     assert d.bars_fetcher.keywords == {"feed": "sip"}
     assert d.daily_fetcher.keywords == {"feed": "sip"}
+
+
+def test_swing_levels_merge_nearby_pivots_into_one_zone():
+    t0 = datetime(2026, 9, 1, 20, tzinfo=UTC)
+    # two separate swing highs at ~110 (110.0 and 110.3), a sideways stretch, a low at 90
+    highs = [100, 101, 102, 110, 102, 101, 100, 101, 102, 110.3, 102, 101, 100,
+             96, 95, 94, 93, 94, 95, 96, 100]
+    bars = [_bar(t0 + timedelta(days=i), h - 1, h, h - 3, h - 1) for i, h in enumerate(highs)]
+    lv = swing_levels(bars, 100.0, 2.0)
+    r = lv["resistance"][0]
+    assert r["touches"] == 2 and r["level"] == 110.15        # one zone, two reversals
+    assert r["last_test_days_ago"] == 11
+    assert len([x for x in lv["resistance"] if 109 < x["level"] < 111]) == 1
+    assert [x["level"] for x in lv["support"]] == [97.0, 90.0]     # nearest first

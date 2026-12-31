@@ -61,30 +61,41 @@ def daily_features(daily, price: float) -> dict:
 
 def swing_levels(daily, price: float, atr: float | None, *, wing: int = 3,
                  lookback: int = 120, n: int = 3) -> dict:
-    """Pivot highs/lows on daily bars (a bar higher/lower than `wing` bars each side),
-    the `n` nearest above (resistance) and below (support), with distance and how many
-    daily bars touched within 0.5% — multi-touch levels matter more."""
+    """Support/resistance ZONES from daily swing pivots (a bar higher/lower than
+    `wing` bars each side). Pivots within ¼ daily ATR of each other are one zone —
+    `touches` = how many separate swing reversals happened there, `last_test_days_ago`
+    = trading days since the most recent one. The `n` nearest zones above the price
+    are resistance, below are support."""
     bars = daily[-lookback:]
-    piv = []
+    piv: list[tuple[float, int]] = []          # (price, bar index)
     for i in range(wing, len(bars) - wing):
         h, lo = float(bars[i].high), float(bars[i].low)
         if all(h >= float(bars[j].high) for j in range(i - wing, i + wing + 1)):
-            piv.append(h)
+            piv.append((h, i))
         if all(lo <= float(bars[j].low) for j in range(i - wing, i + wing + 1)):
-            piv.append(lo)
+            piv.append((lo, i))
+    tol = 0.25 * atr if atr else price * 0.005
+    zones: list[list[tuple[float, int]]] = []
+    for p in sorted(piv):
+        if zones and p[0] - zones[-1][-1][0] <= tol:
+            zones[-1].append(p)
+        else:
+            zones.append([p])
 
-    def describe(level):
-        touches = sum(1 for b in bars
-                      if abs(float(b.high) - level) / level <= 0.005
-                      or abs(float(b.low) - level) / level <= 0.005)
-        d = {"level": _r(level), "dist_pct": _pct(level, price), "touches": touches}
+    def describe(z):
+        level = sum(p for p, _ in z) / len(z)
+        d = {"level": _r(level), "dist_pct": _pct(level, price), "touches": len(z),
+             "last_test_days_ago": len(bars) - 1 - max(i for _, i in z)}
         if atr:
             d["dist_atr"] = _r((level - price) / atr, 2)
         return d
 
-    above = sorted({p for p in piv if p > price})[:n]
-    below = sorted({p for p in piv if p < price}, reverse=True)[:n]
-    return {"resistance": [describe(x) for x in above], "support": [describe(x) for x in below]}
+    levels = [describe(z) for z in zones]
+    above = sorted((d for d in levels if float(d["level"]) > price),
+                   key=lambda d: float(d["level"]))[:n]
+    below = sorted((d for d in levels if float(d["level"]) <= price),
+                   key=lambda d: -float(d["level"]))[:n]
+    return {"resistance": above, "support": below}
 
 
 def price_action(today, recent_5m, daily, price: float, *, benchmark: dict | None) -> dict:
