@@ -472,9 +472,9 @@ async def _review(t: Trade, *, q, extra, entry, value, now, deps: Deps, market: 
         qty = min(r.quantity or int(t.qty), int(t.qty))
         return await _sell(t, q=q, qty=qty, limit=r.limit_price, reason=f"model: {r.reason}",
                            deps=deps, poster=poster)
-    if r.decision == "UPDATE_PLAN":
-        await poster(f"✏️ **Stock options #{t.id}** — new plan: "
-                     f"{describe_plan(r.exit_plan, extra.get('right'))}\nWhy: {r.reason[:300]}")
+    if r.decision == "UPDATE_PLAN":   # not posted: Discord gets only trades opened/closed
+        log.info("stock_opt_plan_updated", trade_id=t.id,
+                 plan=describe_plan(r.exit_plan, extra.get("right")), why=r.reason[:300])
     return {"trade_id": t.id, "status": r.decision.lower()}
 
 

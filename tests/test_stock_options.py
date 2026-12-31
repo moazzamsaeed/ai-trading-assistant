@@ -292,8 +292,14 @@ async def test_update_plan_is_stored(sf, tmp_path):
     upd = ('{"decision":"UPDATE_PLAN","exit_plan":{"stop":{"type":"option_pct","value":-15},'
            '"review_minutes":30},"reason":"trail up"}')
     deps = _deps(sf, tmp_path, replies=[upd], orders=orders)
-    out = await eng.run_exit_sweep(now=NOW + timedelta(minutes=25), deps=deps)
+    posted = []
+
+    async def poster(text):
+        posted.append(text)
+
+    out = await eng.run_exit_sweep(now=NOW + timedelta(minutes=25), deps=deps, poster=poster)
     assert out[0]["status"] == "update_plan"
+    assert posted == []            # Discord only hears about trades opened and closed
     with sf() as s:
         ex = s.get(Trade, tid).extra
         assert ex["exit_plan"]["stop"] == {"type": "option_pct", "value": -15.0}
