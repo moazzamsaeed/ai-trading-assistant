@@ -1260,6 +1260,82 @@ async def _equities_scan_job(
     log.info("equities_scan_complete", n_decisions=len(decisions), posted=posted)
 
 
+# ----------------- stock-options engine (self-hosted LLM) -----------------
+
+
+async def _stock_options_entry_job(
+    *,
+    poster: Poster,
+    log_poster: Poster = _noop_poster,
+    clock_fetcher: ClockFetcher = alpaca_client.get_market_clock,
+) -> None:
+    """Entry scan for the stock-options engine (own $10k pool; condor untouched)."""
+    if get_state().is_paused():
+        return
+    try:
+        clock = await clock_fetcher()
+    except Exception as e:  # noqa: BLE001
+        log.warning("stock_opt_clock_failed", error=str(e))
+        return
+    if not clock.is_open:
+        return
+    market_hours.note_clock(clock)
+    from agents.stock_options.engine import run_entry_scan
+    try:
+        results = await run_entry_scan(poster=poster, log_poster=log_poster)
+    except Exception as e:  # noqa: BLE001
+        log.error("stock_opt_entry_failed", error=str(e), error_type=type(e).__name__)
+        await log_poster(f"⚠️ Stock-options entry scan failed: `{type(e).__name__}: {e}`")
+        return
+    if any(r.get("status") == "model_error" for r in results):
+        await log_poster("⚠️ Stock options: the self-hosted model did not answer — "
+                         "no trades this scan.")
+    log.info("stock_opt_entry_scan", results=results)
+
+
+async def _stock_options_exit_job(
+    *,
+    poster: Poster,
+    log_poster: Poster = _noop_poster,
+    clock_fetcher: ClockFetcher = alpaca_client.get_market_clock,
+) -> None:
+    """Exit sweep: watches the model's own plan levels every run and runs its review
+    when the model's chosen review interval is due."""
+    try:
+        clock = await clock_fetcher()
+    except Exception as e:  # noqa: BLE001
+        log.warning("stock_opt_clock_failed", error=str(e))
+        return
+    if not clock.is_open:
+        return
+    market_hours.note_clock(clock)
+    from agents.stock_options.engine import run_exit_sweep
+    try:
+        results = await run_exit_sweep(poster=poster, log_poster=log_poster)
+    except Exception as e:  # noqa: BLE001
+        log.error("stock_opt_exit_failed", error=str(e), error_type=type(e).__name__)
+        await log_poster(f"⚠️ Stock-options exit sweep failed: `{type(e).__name__}: {e}`")
+        return
+    if results:
+        log.info("stock_opt_exit_sweep", results=results)
+
+
+async def _option_quote_recorder_job(
+    *, clock_fetcher: ClockFetcher = alpaca_client.get_market_clock,
+) -> None:
+    """Every 15 min in RTH: save the watchlist's option chains (bid/ask history)."""
+    try:
+        if not (await clock_fetcher()).is_open:
+            return
+    except Exception:  # noqa: BLE001
+        return
+    from agents.stock_options.engine import record_quotes_pass
+    try:
+        log.info("option_quotes_recorded", counts=await record_quotes_pass())
+    except Exception as e:  # noqa: BLE001
+        log.warning("option_quote_recorder_failed", error=str(e))
+
+
 def make_scheduler(
     *,
     research_poster: Poster,
@@ -1683,6 +1759,39 @@ def make_scheduler(
             id="equities_scan",
             replace_existing=True,
             misfire_grace_time=300,
+        )
+
+    # Stock-options engine (self-hosted LLM, own $10k pool). Posts to #stock-signals
+    # even in condor-alerts-only mode — it is its own live experiment.
+    if get_settings().enable_stock_options and stock_signal_poster is not None:
+        scheduler.add_job(
+            _stock_options_entry_job,
+            CronTrigger(day_of_week="mon-fri", hour="10-15", minute="2,32",
+                        timezone=PREMARKET_TZ),
+            kwargs={"poster": stock_signal_poster, "log_poster": log_post},
+            id="stock_options_entry",
+            replace_existing=True,
+            misfire_grace_time=300,
+            max_instances=1,
+        )
+        scheduler.add_job(
+            _stock_options_exit_job,
+            CronTrigger(day_of_week="mon-fri", hour="9-15", minute="*/5",
+                        timezone=PREMARKET_TZ),
+            kwargs={"poster": stock_signal_poster, "log_poster": log_post},
+            id="stock_options_exit",
+            replace_existing=True,
+            misfire_grace_time=120,
+            max_instances=1,
+        )
+        scheduler.add_job(
+            _option_quote_recorder_job,
+            CronTrigger(day_of_week="mon-fri", hour="9-15", minute="40,55,10,25",
+                        timezone=PREMARKET_TZ),
+            id="option_quote_recorder",
+            replace_existing=True,
+            misfire_grace_time=300,
+            max_instances=1,
         )
 
     log.info("scheduler_built", jobs=[j.id for j in scheduler.get_jobs()])

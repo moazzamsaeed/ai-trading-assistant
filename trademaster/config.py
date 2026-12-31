@@ -90,6 +90,29 @@ class Settings(BaseSettings):
     # Discord channel; no execution, no shared capital/risk with SPY strategies).
     enable_equities_scanner: bool = False
 
+    # ---- Stock-options engine (2026-12-30) -------------------------------------
+    # Paper-trades long calls/puts on the equities watchlist. The user's self-hosted
+    # LLM (DGX Spark) is an AUTONOMOUS trader: it decides trade/no trade, call/put,
+    # expiry (0DTE allowed), strike, quantity, limit price and its own exit plan.
+    # Code only executes. Experiment boundaries: this pool, long options only, sell
+    # anything still open at close−15m on expiry day, and the kill switch.
+    # Model unreachable → nothing new opens (no cloud fallback).
+    enable_stock_options: bool = False
+    stock_options_capital_usd: Decimal = Decimal("10000")
+    stock_options_max_dte: int = 45      # how far out the option menu goes
+
+    # Self-hosted model (OpenAI-compatible /v1 endpoint: vLLM, SGLang, NIM, Ollama…)
+    local_llm_base_url: str = ""          # e.g. http://spark.local:8000/v1
+    local_llm_model: str = ""             # as listed by GET /v1/models
+    local_llm_api_key: SecretStr = SecretStr("not-needed")
+    local_llm_timeout_s: float = 600.0
+    # Reasoning counts toward max tokens. Unbounded thinking on a full snapshot used
+    # all 8,192 tokens and never answered (2026-12-30); effort "medium" ≈ 150 s/stock,
+    # "low" ≈ 100 s. Server-specific values: none | low | medium | xhigh.
+    local_llm_max_tokens: int = 16384
+    local_llm_reasoning_effort: str = "medium"
+    local_llm_parallel: int = 3        # TensorFold serves 3 requests at once
+
     # Event-day blackout (NFP/CPI/FOMC). Disabled 2026-06-05 to let the LLM
     # trade event days during the paper-validation phase — we want data on every
     # regime, including high-volatility catalyst days, before deciding whether

@@ -24,3 +24,13 @@ def _isolate_env(monkeypatch):
     # Restore for any process-level callers (defensive — tests shouldn't reuse)
     _cfg.Settings.model_config["env_file"] = ".env"
     _cfg.get_settings.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def _reset_market_hours_cache():
+    """Session closes learned from fake market clocks must not leak between tests."""
+    from trademaster import market_hours
+
+    market_hours._from_clock.clear()
+    yield
+    market_hours._from_clock.clear()

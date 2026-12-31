@@ -515,6 +515,8 @@ async def get_options_chain(
     expiry: date | None = None,
     strike_lo: Decimal | None = None,
     strike_hi: Decimal | None = None,
+    expiry_gte: date | None = None,
+    expiry_lte: date | None = None,
 ) -> list[OptionQuote]:
     """Fetch the option chain for `underlying`, optionally filtered.
 
@@ -534,6 +536,10 @@ async def get_options_chain(
             kwargs["strike_price_gte"] = float(strike_lo)
         if strike_hi is not None:
             kwargs["strike_price_lte"] = float(strike_hi)
+        if expiry_gte is not None:
+            kwargs["expiration_date_gte"] = expiry_gte
+        if expiry_lte is not None:
+            kwargs["expiration_date_lte"] = expiry_lte
         req = OptionChainRequest(**kwargs)
         snapshots = _options_client().get_option_chain(req)
         # snapshots is dict[occ_symbol -> OptionsSnapshot]
@@ -881,6 +887,40 @@ async def submit_single_option_sell(
     return await asyncio.to_thread(_do)
 
 
+async def submit_single_option_limit(
+    *,
+    qty: int,
+    occ_symbol: str,
+    side: str,  # "buy" | "sell"
+    position_intent: str,  # "buy_to_open" | "sell_to_close"
+    limit_price: Decimal,
+) -> OrderResult:
+    """LIMIT single-leg option order, DAY. Used by the stock-options engine, where
+    single-stock spreads are wide enough that a market order gives away real money.
+    Caller waits/cancels (and decides whether to fall back to market on exits)."""
+    order_req = LimitOrderRequest(
+        symbol=occ_symbol,
+        qty=qty,
+        side=OrderSide.BUY if side == "buy" else OrderSide.SELL,
+        time_in_force=TimeInForce.DAY,
+        limit_price=float(round(limit_price, 2)),
+        position_intent=PositionIntent(position_intent),
+    )
+
+    def _do() -> OrderResult:
+        resp = _trading_client().submit_order(order_req)
+        result = _to_order_result(resp)
+        log.info(
+            "alpaca_single_option_limit_submitted",
+            occ=occ_symbol, qty=qty, side=side, intent=position_intent,
+            limit=str(round(limit_price, 2)), order_id=result.order_id,
+            status=result.status,
+        )
+        return result
+
+    return await asyncio.to_thread(_do)
+
+
 async def get_order(order_id: str) -> OrderResult:
     """Fetch a single order's current status."""
 
@@ -964,10 +1004,17 @@ def _to_bar(raw) -> Bar:
     )
 
 
+def _stock_feed(feed: str) -> DataFeed:
+    """"iex" (free, ~2% of volume — the condor's ADX is tuned on it) or "sip" (all
+    exchanges; needs the paid data plan)."""
+    return DataFeed.SIP if feed == "sip" else DataFeed.IEX
+
+
 async def get_daily_bars(
     symbol: str,
     *,
     limit: int = 10,
+    feed: str = "iex",
 ) -> list[Bar]:
     """Fetch the last `limit` daily bars (one bar per session).
 
@@ -995,7 +1042,7 @@ async def get_daily_bars(
             timeframe=TimeFrame(1, TimeFrameUnit.Day),
             start=start,
             limit=window_days + 5,
-            feed=DataFeed.IEX,
+            feed=_stock_feed(feed),
         )
         resp = _stock_client().get_stock_bars(req)
         if isinstance(resp, dict):
@@ -1060,6 +1107,7 @@ async def get_recent_bars(
     timeframe_minutes: int = 5,
     limit: int = 30,
     warmup_days: int = 0,
+    feed: str = "iex",
 ) -> list[Bar]:
     """Fetch the last `limit` bars at `timeframe_minutes` granularity.
 
@@ -1099,7 +1147,7 @@ async def get_recent_bars(
             timeframe=tf,
             limit=req_limit,
             start=start,
-            feed=DataFeed.IEX,
+            feed=_stock_feed(feed),
         )
         resp = _stock_client().get_stock_bars(req)
         # BarSet is dict[symbol -> list[Bar]] or has a .data attribute

@@ -29,6 +29,8 @@ from trademaster.timeutils import ET, to_et
 log = get_logger(__name__)
 
 _DIRECTIONAL_STRATEGIES = {"directional_call", "directional_put"}
+# Long single-leg options booked one row per position (directional + stock options).
+_LONG_OPTION_STRATEGIES = _DIRECTIONAL_STRATEGIES | {"stock_opt_call", "stock_opt_put"}
 _CONDOR_STRATEGIES = {"spy_0dte_ic"}
 
 
@@ -347,7 +349,7 @@ async def reconcile_positions(session_factory=None) -> list[str]:
     with sf() as session:
         db_open = list(session.execute(
             select(Trade).where(
-                Trade.strategy.in_(_DIRECTIONAL_STRATEGIES),
+                Trade.strategy.in_(_LONG_OPTION_STRATEGIES),
                 Trade.closed_at.is_(None),
             )
         ).scalars())
