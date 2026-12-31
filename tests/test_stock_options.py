@@ -186,7 +186,7 @@ def _daily():
             for i in range(300)]
 
 
-def _deps(sf, tmp_path, *, replies, orders, option_bid="2.40", spot="186"):
+def _deps(sf, tmp_path, *, replies, orders, option_bid="2.40", spot="186", positions=()):
     chain = [q("call", 190, EXP, 2.40, 2.50, 0.44), q("put", 180, EXP, 2.00, 2.10, -0.45)]
     replies = list(replies)
 
@@ -227,7 +227,11 @@ def _deps(sf, tmp_path, *, replies, orders, option_bid="2.40", spot="186"):
         b = Decimal(option_bid)
         return q("call", 190, EXP, b, b + Decimal("0.10"), 0.40)
 
-    return eng.Deps(llm=llm, llm_ready=lambda: True, chain_fetcher=chain_fetcher,
+    async def broker_positions():
+        return list(positions)
+
+    return eng.Deps(positions=broker_positions, llm=llm, llm_ready=lambda: True,
+                    chain_fetcher=chain_fetcher,
                     quote_fetcher=quote_fetcher, stock_quote=stock_quote,
                     bars_fetcher=bars, daily_fetcher=daily, news_fetcher=news,
                     submit_limit=submit_limit, wait=wait, cancel=cancel,
@@ -358,3 +362,92 @@ def test_swing_levels_merge_nearby_pivots_into_one_zone():
     assert r["last_test_days_ago"] == 11
     assert len([x for x in lv["resistance"] if 109 < x["level"] < 111]) == 1
     assert [x["level"] for x in lv["support"]] == [97.0, 90.0]     # nearest first
+
+
+# ----------------------------------------------------------------- broker failures
+
+
+async def test_wait_timeout_still_cancels_and_records_a_late_fill(sf, tmp_path, monkeypatch):
+    """12-31: a 5 s read timeout inside the wait skipped the cancel; the order filled
+    21 minutes later and nothing tracked it."""
+    monkeypatch.setattr(eng.asyncio, "sleep", _no_sleep)
+    orders, cancelled = [], []
+    deps = _deps(sf, tmp_path, replies=[json.dumps(BUY)], orders=orders)
+    calls = {"n": 0}
+
+    async def flaky_wait(oid, timeout_s=0):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise TimeoutError("Read timed out. (read timeout=5.0)")
+        o = orders[-1]
+        return SimpleNamespace(status="filled", filled_qty=o["qty"],
+                               filled_avg_price=o["limit_price"])
+
+    async def cancel(oid):
+        cancelled.append(oid)
+
+    deps.wait, deps.cancel = flaky_wait, cancel
+    res = await eng.run_entry_scan(now=NOW, deps=deps)
+    assert cancelled == ["o1"]
+    assert res[0]["status"] == "opened"           # the fill is recorded, not lost
+
+
+async def _no_sleep(*_a, **_k):
+    return None
+
+
+async def test_one_stock_failing_does_not_stop_the_rest(sf, tmp_path, monkeypatch):
+    monkeypatch.setattr(eng.asyncio, "sleep", _no_sleep)
+    orders = []
+    deps = _deps(sf, tmp_path, replies=[json.dumps(BUY), json.dumps(BUY)], orders=orders)
+    deps.tickers = lambda: ["NVDA", "MSFT"]
+
+    async def wait(oid, timeout_s=0):
+        if oid == "o1":
+            raise TimeoutError("broker down")
+        o = orders[-1]
+        return SimpleNamespace(status="filled", filled_qty=o["qty"],
+                               filled_avg_price=o["limit_price"])
+
+    deps.wait = wait
+    res = await eng.run_entry_scan(now=NOW, deps=deps)
+    assert [r["status"] for r in res] == ["act_failed", "opened"]
+
+
+def _pos(sym, qty=5, px="0.98"):
+    return SimpleNamespace(symbol=sym, qty=Decimal(qty), avg_entry_price=Decimal(px),
+                           asset_class="AssetClass.US_OPTION")
+
+
+async def test_untracked_position_is_adopted_on_the_second_sweep(sf, tmp_path):
+    eng._untracked_since.clear()
+    orphan = _pos("NVDA261231P00134000")
+    other = _pos("SPY261231P00600000")          # not a watchlist stock: never touched
+    deps = _deps(sf, tmp_path, replies=[], orders=[], positions=[orphan, other])
+    logs = []
+
+    async def log_poster(t):
+        logs.append(t)
+
+    first = await eng.adopt_orphans(now=NOW, deps=deps, log_poster=log_poster)
+    assert first == []                           # could be an entry still being recorded
+    later = await eng.adopt_orphans(now=NOW + timedelta(minutes=5), deps=deps,
+                                    log_poster=log_poster)
+    assert len(later) == 1 and "adopted" in logs[0]
+    with sf() as s:
+        t = s.get(Trade, later[0]["trade_id"])
+        assert t.strategy == "stock_opt_put" and int(t.qty) == 5
+        assert t.extra["expiry"] == "2026-12-31" and t.extra["strike"] == 134.0
+    again = await eng.adopt_orphans(now=NOW + timedelta(minutes=10), deps=deps)
+    assert again == []                           # now tracked
+
+
+async def test_tracked_positions_are_left_alone(sf, tmp_path):
+    eng._untracked_since.clear()
+    orders = []
+    tid = await _open(sf, tmp_path, orders)
+    with sf() as s:
+        sym = s.get(Trade, tid).symbol
+    deps = _deps(sf, tmp_path, replies=[], orders=orders, positions=[_pos(sym)])
+    await eng.adopt_orphans(now=NOW, deps=deps)
+    assert await eng.adopt_orphans(now=NOW + timedelta(minutes=5), deps=deps) == []

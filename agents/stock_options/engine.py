@@ -88,6 +88,7 @@ class Deps:
     submit_market_sell: Callable = alpaca_client.submit_single_option_sell
     wait: Callable = alpaca_client.wait_for_order
     cancel: Callable = alpaca_client.cancel_order
+    positions: Callable = alpaca_client.get_positions
     tickers: Callable[[], list[str]] = equities_tickers
     session_factory: Callable | None = None
     decisions_log: Path = field(default_factory=lambda: DECISIONS_LOG)
@@ -191,12 +192,34 @@ async def record_quotes_pass(*, now: datetime | None = None, deps: Deps | None =
     return out
 
 
+BROKER_RETRIES = 3
+
+
 async def _fill(deps: Deps, order, wait_s: float):
-    res = await deps.wait(order.order_id, timeout_s=wait_s)
-    if res.status != "filled":
-        await deps.cancel(order.order_id)
-        res = await deps.wait(order.order_id, timeout_s=10)
-    return res
+    """Wait for the fill; if it hasn't filled, cancel and read the final state.
+    A broker timeout must never leave a live order behind (12-31: a 5 s read
+    timeout skipped the cancel and the order filled 21 min later, untracked)."""
+    try:
+        res = await deps.wait(order.order_id, timeout_s=wait_s)
+        if res.status == "filled":
+            return res
+    except Exception as e:  # noqa: BLE001
+        log.warning("stock_opt_wait_failed", order_id=order.order_id, error=str(e))
+    for i in range(BROKER_RETRIES):
+        try:
+            await deps.cancel(order.order_id)
+            break
+        except Exception as e:  # noqa: BLE001 — already filled/cancelled also lands here
+            log.warning("stock_opt_cancel_failed", order_id=order.order_id, error=str(e))
+            await asyncio.sleep(2 * (i + 1))
+    last: Exception | None = None
+    for i in range(BROKER_RETRIES):
+        try:
+            return await deps.wait(order.order_id, timeout_s=10)
+        except Exception as e:  # noqa: BLE001
+            last = e
+            await asyncio.sleep(2 * (i + 1))
+    raise RuntimeError(f"order {order.order_id}: state unknown after cancel ({last})")
 
 
 async def _snapshot(deps: Deps, ticker: str, now: datetime, market: dict, *, with_chain=True):
@@ -249,8 +272,15 @@ async def run_entry_scan(*, now: datetime | None = None, deps: Deps | None = Non
     thoughts = await asyncio.gather(*(think(t) for t in deps.tickers()))
     results: list[dict] = []
     for th in thoughts:
-        results.append(await _act(th, now=now, deps=deps, poster=poster)
-                       if th.get("raw") is not None else th["result"])
+        if th.get("raw") is None:
+            results.append(th["result"])
+            continue
+        try:
+            results.append(await _act(th, now=now, deps=deps, poster=poster))
+        except Exception as e:  # noqa: BLE001 — one stock's failure must not stop the rest
+            log.error("stock_opt_act_failed", ticker=th["ticker"], error=str(e))
+            await log_poster(f"⚠️ Stock options {th['ticker']}: entry failed: {e}")
+            results.append({"ticker": th["ticker"], "status": "act_failed", "error": str(e)})
     return results
 
 
@@ -376,11 +406,69 @@ def plan_trigger(*, plan: dict, right: str, entry: Decimal, value: Decimal,
     return None
 
 
+ORPHAN_GRACE = timedelta(minutes=4)
+_untracked_since: dict[str, datetime] = {}
+
+
+async def adopt_orphans(*, now: datetime, deps: Deps, log_poster: Poster = _noop) -> list[dict]:
+    """Long option positions on watchlist stocks that no open trade owns (an order
+    that filled after the engine lost track of it) are adopted so the model manages
+    them and the expiry-day close applies. A position must be untracked on two
+    sweeps ≥ 4 min apart, so an entry still being recorded is never grabbed."""
+    tickers = set(deps.tickers())
+    with deps.sf()() as s:
+        tracked = set(s.execute(select(Trade.symbol).where(Trade.closed_at.is_(None))).scalars())
+    seen = set()
+    out = []
+    for p in await deps.positions():
+        if "option" not in str(p.asset_class).lower() or p.qty <= 0 or p.symbol in tracked:
+            continue
+        try:
+            und, exp, right, strike = alpaca_client.parse_occ_symbol(p.symbol)
+        except ValueError:
+            continue
+        if und not in tickers:
+            continue
+        seen.add(p.symbol)
+        first = _untracked_since.setdefault(p.symbol, now)
+        if now - first < ORPHAN_GRACE:
+            continue
+        plan = brain.normalize_plan({})
+        extra = {"underlying": und, "occ_symbol": p.symbol, "right": right,
+                 "strike": float(strike), "expiry": exp.isoformat(), "entry_underlying": None,
+                 "thesis": "(adopted: filled after the engine lost track of the order)",
+                 "price_action_read": "", "confidence": None, "exit_plan": plan,
+                 "plan_history": [{"at": now.isoformat(), "plan": plan, "why": "adopted"}],
+                 "last_review_at": (now - timedelta(days=1)).isoformat(),   # review now
+                 "model": get_settings().local_llm_model, "adopted_orphan": True}
+        with deps.sf()() as s:
+            t = Trade(symbol=p.symbol, asset_class="option", side="buy",
+                      strategy=STRATEGY_CALL if right == "call" else STRATEGY_PUT,
+                      qty=Decimal(int(p.qty)), entry_price=Decimal(str(p.avg_entry_price)),
+                      extra=extra)
+            s.add(t)
+            s.commit()
+            tid = t.id
+        _untracked_since.pop(p.symbol, None)
+        log.warning("stock_opt_orphan_adopted", trade_id=tid, occ=p.symbol, qty=str(p.qty))
+        await log_poster(f"⚠️ Stock options: untracked position {int(p.qty)}× {p.symbol} "
+                         f"adopted as #{tid} — the model will manage it from here.")
+        out.append({"trade_id": tid, "status": "adopted"})
+    for sym in list(_untracked_since):
+        if sym not in seen:
+            _untracked_since.pop(sym)
+    return out
+
+
 async def run_exit_sweep(*, now: datetime | None = None, deps: Deps | None = None,
                          poster: Poster = _noop, log_poster: Poster = _noop) -> list[dict]:
     deps = deps or Deps()
     now = now or datetime.now(UTC)
     results = []
+    try:
+        results += await adopt_orphans(now=now, deps=deps, log_poster=log_poster)
+    except Exception as e:  # noqa: BLE001
+        log.warning("stock_opt_orphan_check_failed", error=str(e))
     market: dict | None = None
     for t in open_trades(deps.sf()):
         try:
